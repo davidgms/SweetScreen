@@ -9,7 +9,11 @@ Location: D:\projects\display-profiles (WSL: /mnt/d/projects/display-profiles). 
 - 2026-11-29 | setup | User PC: AOC 27G2G4 (AOC2702) on DisplayPort, LG TV SSCR2 (GSM8184) 4096x2160 on HDMI. TV scale 200% (registry DpiValue -3 relative to recommended 300%). | Scale must be read via DisplayConfigGetDeviceInfo type -3, not Screen.Bounds (DPI-virtualized). | Use the API.
 - 2026-11-29 | DPI math | rel = index(desired) + min; current = ScaleValues[-min + cur]. | Selftest covers it. | Run --selftest after edits.
 
+- 2026-11-29 | research | Windows cannot see a TV input switch (HPD stays up). Only LG SSAP (wss://tv:3001, getForegroundAppInfo appId com.webos.app.hdmiN) can tell. | v0.4 is built on it. | See docs/research.md section 2.
+- 2026-11-29 | runtime | .NET 8/9 out of support since 2026-11-10. Stay on .NET Fx 4.8. | No stack switch. | Roslyn csc NuGet if newer C# is wanted.
+
 ## Recent Changes
+- 2026-11-29: v0.2 fixes from API review (SetDisplayConfig primary, QDC retry on 122, re-apply scale after mode change, clamp, skip interlaced). Research + roadmap in docs/.
 - 2026-11-29: v0.1 created (UI, profiles, tray, startup, theme, --selftest, --dump).
 
 ## Outdated Knowledge

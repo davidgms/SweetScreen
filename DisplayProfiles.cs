@@ -88,6 +88,7 @@ namespace DisplayProfiles
 
         [DllImport("user32.dll")] public static extern int GetDisplayConfigBufferSizes(uint flags, out uint paths, out uint modes);
         [DllImport("user32.dll")] public static extern int QueryDisplayConfig(uint flags, ref uint numPaths, [Out] PATH_INFO[] paths, ref uint numModes, [Out] byte[] modes, IntPtr topology);
+        [DllImport("user32.dll")] public static extern int SetDisplayConfig(uint numPaths, [In] PATH_INFO[] paths, uint numModes, [In] byte[] modes, uint flags);
         [DllImport("user32.dll")] public static extern int DisplayConfigGetDeviceInfo(ref SOURCE_NAME r);
         [DllImport("user32.dll")] public static extern int DisplayConfigGetDeviceInfo(ref TARGET_NAME r);
         [DllImport("user32.dll")] public static extern int DisplayConfigGetDeviceInfo(ref DPI_GET r);
@@ -103,7 +104,9 @@ namespace DisplayProfiles
     {
         public static readonly int[] ScaleValues = { 100, 125, 150, 175, 200, 225, 250, 300, 350, 400, 450, 500 };
         const uint QDC_ONLY_ACTIVE_PATHS = 2, CDS_UPDATEREGISTRY = 1, CDS_SET_PRIMARY = 0x10, CDS_NORESET = 0x10000000;
-        const int DM_POSITION = 0x20, DM_PELSWIDTH = 0x80000, DM_PELSHEIGHT = 0x100000, DM_DISPLAYFREQUENCY = 0x400000;
+        const int DM_POSITION = 0x20, DM_PELSWIDTH = 0x80000, DM_PELSHEIGHT = 0x100000, DM_DISPLAYFREQUENCY = 0x400000, DM_INTERLACED = 2;
+        const uint SDC_USE_SUPPLIED_DISPLAY_CONFIG = 0x20, SDC_APPLY = 0x80, SDC_SAVE_TO_DATABASE = 0x200;
+        const int ERROR_INSUFFICIENT_BUFFER = 122, MODE_SIZE = 64, MODE_SOURCE = 1, MODE_POS_X = 28, MODE_POS_Y = 32;
 
         // "\\?\DISPLAY#GSM8184#5&...#{guid}" -> "GSM8184" (the monitor model code).
         // ponytail: two identical monitor models share a key; add the connector id to the key if that ever matters.
@@ -114,9 +117,9 @@ namespace DisplayProfiles
         }
 
         // The DPI API works in steps relative to the monitor's recommended scale. min is <= 0 and -min is the recommended index.
-        public static int ScaleFromRel(int min, int cur)
+        public static int ScaleFromRel(int min, int cur, int max)
         {
-            int i = -min + cur;
+            int i = -min + Math.Max(min, Math.Min(max, cur));
             return i >= 0 && i < ScaleValues.Length ? ScaleValues[i] : 0;
         }
 
@@ -154,23 +157,46 @@ namespace DisplayProfiles
             return dm;
         }
 
-        public static List<Monitor> List()
+        // Active paths + raw 64-byte mode records. Retries when the topology changes between the two calls (happens during connect).
+        static bool Query(out Native.PATH_INFO[] paths, out byte[] modes)
         {
-            var result = new List<Monitor>();
-            uint np, nm;
-            if (Native.GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, out np, out nm) != 0) return result;
-            var paths = new Native.PATH_INFO[np];
-            var modes = new byte[nm * 64];
-            if (Native.QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, ref np, paths, ref nm, modes, IntPtr.Zero) != 0) return result;
+            for (int attempt = 0; attempt < 3; attempt++)
+            {
+                uint np, nm;
+                if (Native.GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, out np, out nm) != 0) break;
+                paths = new Native.PATH_INFO[np];
+                modes = new byte[nm * MODE_SIZE];
+                int r = Native.QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, ref np, paths, ref nm, modes, IntPtr.Zero);
+                if (r == ERROR_INSUFFICIENT_BUFFER) continue;
+                if (r != 0) break;
+                Array.Resize(ref paths, (int)np);
+                Array.Resize(ref modes, (int)nm * MODE_SIZE);
+                return true;
+            }
+            paths = null; modes = null;
+            return false;
+        }
 
-            for (int i = 0; i < np; i++)
+        static int ModeInt(byte[] modes, uint idx, int offset) { return BitConverter.ToInt32(modes, (int)idx * MODE_SIZE + offset); }
+
+        public static List<Monitor> List() { return TryList() ?? new List<Monitor>(); }
+
+        // null = Windows could not be read right now (do not treat as "no monitors").
+        public static List<Monitor> TryList()
+        {
+            Native.PATH_INFO[] paths;
+            byte[] modes;
+            if (!Query(out paths, out modes)) return null;
+            var result = new List<Monitor>();
+
+            for (int i = 0; i < paths.Length; i++)
             {
                 var p = paths[i];
                 var sn = new Native.SOURCE_NAME();
                 sn.h = Header(1, Marshal.SizeOf(typeof(Native.SOURCE_NAME)), p.src.adapterId, p.src.id);
                 var tn = new Native.TARGET_NAME();
                 tn.h = Header(2, Marshal.SizeOf(typeof(Native.TARGET_NAME)), p.tgt.adapterId, p.tgt.id);
-                if (Native.DisplayConfigGetDeviceInfo(ref sn) != 0 || Native.DisplayConfigGetDeviceInfo(ref tn) != 0) continue;
+                if (Native.DisplayConfigGetDeviceInfo(ref sn) != 0 || Native.DisplayConfigGetDeviceInfo(ref tn) != 0) return null;
 
                 var m = new Monitor();
                 m.Gdi = sn.gdi;
@@ -181,11 +207,12 @@ namespace DisplayProfiles
                 m.SourceId = p.src.id;
                 var dm = Current(m.Gdi);
                 m.Width = dm.dmPelsWidth; m.Height = dm.dmPelsHeight; m.Hz = dm.dmDisplayFrequency;
-                m.Primary = dm.dmPositionX == 0 && dm.dmPositionY == 0; // the main display is always at 0,0
+                // The main display is the source whose mode sits at 0,0.
+                m.Primary = ModeInt(modes, p.src.modeIdx, MODE_POS_X) == 0 && ModeInt(modes, p.src.modeIdx, MODE_POS_Y) == 0;
 
                 var g = new Native.DPI_GET();
                 g.h = Header(-3, Marshal.SizeOf(typeof(Native.DPI_GET)), m.Adapter, m.SourceId);
-                if (Native.DisplayConfigGetDeviceInfo(ref g) == 0) m.Scale = ScaleFromRel(g.min, g.cur);
+                if (Native.DisplayConfigGetDeviceInfo(ref g) == 0) m.Scale = ScaleFromRel(g.min, g.cur, g.max);
                 result.Add(m);
             }
             return result;
@@ -198,7 +225,7 @@ namespace DisplayProfiles
             dm.dmSize = (short)Marshal.SizeOf(typeof(Native.DEVMODE));
             for (int i = 0; Native.EnumDisplaySettings(gdi, i, ref dm); i++)
             {
-                if (dm.dmBitsPerPel != 32) continue;
+                if (dm.dmBitsPerPel != 32 || (dm.dmDisplayFlags & DM_INTERLACED) != 0) continue;
                 if (!list.Any(x => x.W == dm.dmPelsWidth && x.H == dm.dmPelsHeight && x.Hz == dm.dmDisplayFrequency))
                     list.Add(new ModeItem { W = dm.dmPelsWidth, H = dm.dmPelsHeight, Hz = dm.dmDisplayFrequency });
             }
@@ -227,8 +254,38 @@ namespace DisplayProfiles
             return Native.DisplayConfigSetDeviceInfo(ref s) == 0;
         }
 
-        // Main display = the one at 0,0. Move every display by the same offset so the new one lands there.
-        public static int SetPrimary(string gdi)
+        // Main display = the source at 0,0. Shift every source by the same offset so this one lands there, in one atomic call.
+        public static int SetPrimary(Monitor m)
+        {
+            Native.PATH_INFO[] paths;
+            byte[] modes;
+            if (Query(out paths, out modes))
+            {
+                var p = paths.FirstOrDefault(x => x.src.adapterId.Low == m.Adapter.Low && x.src.adapterId.High == m.Adapter.High && x.src.id == m.SourceId);
+                if (p.src.modeIdx != 0xFFFFFFFF && p.src.modeIdx * MODE_SIZE < modes.Length)
+                {
+                    int dx = ModeInt(modes, p.src.modeIdx, MODE_POS_X), dy = ModeInt(modes, p.src.modeIdx, MODE_POS_Y);
+                    for (uint k = 0; k * MODE_SIZE < modes.Length; k++)
+                    {
+                        if (ModeInt(modes, k, 0) != MODE_SOURCE) continue;
+                        WriteInt(modes, k, MODE_POS_X, ModeInt(modes, k, MODE_POS_X) - dx);
+                        WriteInt(modes, k, MODE_POS_Y, ModeInt(modes, k, MODE_POS_Y) - dy);
+                    }
+                    int r = Native.SetDisplayConfig((uint)paths.Length, paths, (uint)(modes.Length / MODE_SIZE), modes,
+                        SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_SAVE_TO_DATABASE);
+                    if (r == 0) return 0;
+                }
+            }
+            return SetPrimaryLegacy(m.Gdi);
+        }
+
+        static void WriteInt(byte[] modes, uint idx, int offset, int value)
+        {
+            Array.Copy(BitConverter.GetBytes(value), 0, modes, (int)idx * MODE_SIZE + offset, 4);
+        }
+
+        // Fallback: older GDI path. A 24H2 report says it can fail there, so it only runs if SetDisplayConfig fails.
+        static int SetPrimaryLegacy(string gdi)
         {
             var target = Current(gdi);
             int dx = target.dmPositionX, dy = target.dmPositionY;
@@ -359,7 +416,8 @@ namespace DisplayProfiles
 
         void OnDisplaysChanged()
         {
-            var now = Monitors.List();
+            var now = Monitors.TryList();
+            if (now == null) { debounce.Start(); return; } // Windows busy mid-change: try again, keep "known" as it is
             var added = now.Where(m => !known.Contains(m.Key)).ToList();
             known = new HashSet<string>(now.Select(m => m.Key));
             var notes = new List<string>();
@@ -374,25 +432,28 @@ namespace DisplayProfiles
 
         string Apply(Profile p, Monitor m, bool allowMain)
         {
+            // Order: main display, then resolution, then scale (a resolution change moves the "recommended" scale).
             var done = new List<string>();
+            if (allowMain && p.MakeMain && !m.Primary)
+            {
+                int r = Monitors.SetPrimary(m);
+                done.Add(r == 0 ? "made main display" : "make main failed (" + r + ")");
+            }
+            bool modeChanged = false;
             if (p.Width > 0 && (p.Width != m.Width || p.Height != m.Height || (p.Hz > 0 && p.Hz != m.Hz)))
             {
                 int r = Monitors.SetMode(m.Gdi, p.Width, p.Height, p.Hz);
+                modeChanged = r == 0;
                 done.Add(r == 0 ? "resolution set" : "resolution failed (" + r + ")");
             }
-            if (p.Scale > 0 && p.Scale != m.Scale)
+            if (p.Scale > 0 && (modeChanged || p.Scale != m.Scale))
                 done.Add(Monitors.SetScale(m, p.Scale) ? "scale set" : "scale failed (not allowed on this monitor)");
-            if (allowMain && p.MakeMain && !m.Primary)
-            {
-                int r = Monitors.SetPrimary(m.Gdi);
-                done.Add(r == 0 ? "made main display" : "make main failed (" + r + ")");
-            }
             return done.Count > 0 ? string.Join(", ", done) : "nothing to change";
         }
 
         void MakeMain(Monitor m)
         {
-            int r = Monitors.SetPrimary(m.Gdi);
+            int r = Monitors.SetPrimary(m);
             Status(r == 0 ? m.Name + " is now the main display." : "Could not change main display (code " + r + ").");
             RefreshUi();
         }
@@ -617,7 +678,10 @@ namespace DisplayProfiles
             check(Monitors.KeyFromPath(@"\\?\DISPLAY#GSM8184#5&55f5d6&0&UID24832#{e6f07b5f}") == "GSM8184", "KeyFromPath");
             check(Monitors.KeyFromPath("") == null, "KeyFromPath empty");
             // recommended 150% (min = -2), current one step up = 175%
-            check(Monitors.ScaleFromRel(-2, 1) == 175, "ScaleFromRel");
+            check(Monitors.ScaleFromRel(-2, 1, 3) == 175, "ScaleFromRel");
+            check(Monitors.ScaleFromRel(-2, 5, 3) == 225, "ScaleFromRel clamps to max");
+            check(Monitors.ScaleFromRel(-2, -4, 3) == 100, "ScaleFromRel clamps to min");
+            check(Marshal.SizeOf(typeof(Native.DPI_SET)) == 24, "DPI_SET size");
             check(Monitors.RelFromScale(150, -2, 3) == 0, "RelFromScale recommended");
             check(Monitors.RelFromScale(100, -2, 3) == -2, "RelFromScale min");
             check(Monitors.RelFromScale(225, -2, 3) == 3, "RelFromScale max");

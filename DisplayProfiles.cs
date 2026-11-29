@@ -36,6 +36,24 @@ namespace DisplayProfiles
         public uint SourceId;
     }
 
+    // Flat button that draws a clear disabled look (WinForms draws disabled text almost the same as dark-mode text).
+    public class FlatButton : Button
+    {
+        public static Color DisabledFore = Color.Gray, DisabledBack = Color.Gainsboro;
+
+        protected override void OnEnabledChanged(EventArgs e) { base.OnEnabledChanged(e); Invalidate(); }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            base.OnPaint(e);
+            if (Enabled) return;
+            var r = ClientRectangle;
+            using (var b = new SolidBrush(DisabledBack)) e.Graphics.FillRectangle(b, r);
+            using (var pen = new Pen(DisabledBack)) e.Graphics.DrawRectangle(pen, 0, 0, r.Width - 1, r.Height - 1);
+            TextRenderer.DrawText(e.Graphics, Text, Font, r, DisabledFore, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+        }
+    }
+
     public class ModeItem
     {
         public int W, H, Hz;
@@ -345,11 +363,13 @@ namespace DisplayProfiles
         {
             Text = "Display Profiles";
             Icon = SystemIcons.Application;
-            AutoScaleMode = AutoScaleMode.Dpi;
-            AutoScaleDimensions = new SizeF(96F, 96F);
+            AutoScaleMode = AutoScaleMode.None; // sized by hand below; WinForms auto-scale did not scale on the 200% TV
             Font = new Font("Segoe UI", 9.5F);
-            ClientSize = new Size(820, 440);
-            MinimumSize = new Size(640, 360);
+            float dpi;
+            using (var g = Graphics.FromHwnd(IntPtr.Zero)) dpi = g.DpiX / 96f;
+            ClientSize = new Size((int)(820 * dpi), (int)(440 * dpi));
+            FormBorderStyle = FormBorderStyle.FixedSingle; // fixed size, no resize
+            MaximizeBox = false;
 
             list = new ListView { Dock = DockStyle.Fill, View = View.Details, FullRowSelect = true, MultiSelect = false, HideSelection = false, OwnerDraw = true, BorderStyle = BorderStyle.FixedSingle };
             foreach (var c in new[] { "Monitor", "Port", "Resolution", "Scale", "Main", "Profile" }) list.Columns.Add(c);
@@ -359,9 +379,9 @@ namespace DisplayProfiles
             list.SelectedIndexChanged += delegate { LoadEditor(); };
 
             lblMain = new Label { AutoSize = true, Font = new Font(Font, FontStyle.Bold), Margin = new Padding(3, 8, 12, 3) };
-            btnTheme = new Button { AutoSize = true };
+            btnTheme = new FlatButton { AutoSize = true };
             btnTheme.Click += delegate { settings.Theme = settings.Theme == "system" ? "light" : settings.Theme == "light" ? "dark" : "system"; SaveSettings(); ApplyTheme(); };
-            var btnRefresh = new Button { Text = "Refresh", AutoSize = true };
+            var btnRefresh = new FlatButton { Text = "Refresh", AutoSize = true };
             btnRefresh.Click += delegate { RefreshUi(); };
             chkStartup = new CheckBox { Text = "Start with Windows", AutoSize = true, Margin = new Padding(12, 7, 3, 3) };
             using (var k = Registry.CurrentUser.OpenSubKey(RunKey)) chkStartup.Checked = k != null && k.GetValue(AppName) != null;
@@ -376,13 +396,13 @@ namespace DisplayProfiles
             foreach (var v in Monitors.ScaleValues) cboScale.Items.Add(new ScaleItem { Pct = v });
             chkMain = new CheckBox { Text = "Make main display when it connects", AutoSize = true, Margin = new Padding(12, 6, 3, 3) };
 
-            btnSave = new Button { Text = "Save profile", AutoSize = true };
+            btnSave = new FlatButton { Text = "Save profile", AutoSize = true };
             btnSave.Click += delegate { SaveProfile(); };
-            btnDelete = new Button { Text = "Delete profile", AutoSize = true };
+            btnDelete = new FlatButton { Text = "Delete profile", AutoSize = true };
             btnDelete.Click += delegate { DeleteProfile(); };
-            btnApply = new Button { Text = "Apply now", AutoSize = true };
+            btnApply = new FlatButton { Text = "Apply now", AutoSize = true };
             btnApply.Click += delegate { var m = Selected(); if (m != null) { Status(Apply(EditorProfile(m), m, false)); RefreshUi(); } };
-            btnMain = new Button { Text = "Make main now", AutoSize = true };
+            btnMain = new FlatButton { Text = "Make main now", AutoSize = true };
             btnMain.Click += delegate { var m = Selected(); if (m != null) MakeMain(m); };
 
             lblStatus = new Label { AutoSize = true, Margin = new Padding(3, 6, 3, 3) };
@@ -507,7 +527,17 @@ namespace DisplayProfiles
                 if (m.Key == selKey) it.Selected = true;
             }
             if (list.SelectedItems.Count == 0 && list.Items.Count > 0) list.Items[0].Selected = true;
-            foreach (ColumnHeader c in list.Columns) c.Width = -2;
+            // Each column fits its header and its longest value. The last column fills the rest (no unpainted header gap).
+            int used = 0;
+            for (int i = 0; i < list.Columns.Count; i++)
+            {
+                var col = list.Columns[i];
+                int w = TextRenderer.MeasureText(col.Text, list.Font).Width;
+                foreach (ListViewItem it in list.Items) w = Math.Max(w, TextRenderer.MeasureText(it.SubItems[i].Text, list.Font).Width);
+                col.Width = w + 20;
+                if (i < list.Columns.Count - 1) used += col.Width;
+                else col.Width = Math.Max(col.Width, list.ClientSize.Width - used);
+            }
             list.EndUpdate();
 
             var main = mons.FirstOrDefault(m => m.Primary);
@@ -536,6 +566,8 @@ namespace DisplayProfiles
             chkMain.Checked = p != null && p.MakeMain;
             btnDelete.Enabled = p != null;
             btnMain.Enabled = !m.Primary;
+            FitCombo(cboMode);
+            FitCombo(cboScale);
         }
 
         void BuildTrayMenu()
@@ -593,11 +625,22 @@ namespace DisplayProfiles
             cField = dark ? Color.FromArgb(45, 45, 45) : Color.White;
             cFg = dark ? Color.FromArgb(240, 240, 240) : Color.FromArgb(20, 20, 20);
             cBorder = dark ? Color.FromArgb(80, 80, 80) : Color.FromArgb(200, 200, 200);
+            FlatButton.DisabledFore = dark ? Color.FromArgb(105, 105, 105) : Color.FromArgb(165, 165, 165);
+            FlatButton.DisabledBack = dark ? Color.FromArgb(38, 38, 38) : Color.FromArgb(235, 235, 235);
             btnTheme.Text = "Theme: " + char.ToUpper(settings.Theme[0]) + settings.Theme.Substring(1);
             Recolor(this);
             int v = dark ? 1 : 0;
             Native.DwmSetWindowAttribute(Handle, 20, ref v, 4); // dark title bar
             list.Invalidate();
+        }
+
+        // Width = longest item, so no option is cut.
+        static void FitCombo(ComboBox c)
+        {
+            int w = 0;
+            foreach (var item in c.Items) w = Math.Max(w, TextRenderer.MeasureText(item.ToString(), c.Font).Width);
+            c.Width = w + SystemInformation.VerticalScrollBarWidth + 12;
+            c.DropDownWidth = c.Width;
         }
 
         void Recolor(Control c)

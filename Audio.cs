@@ -4,7 +4,7 @@ using System;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
 
-namespace DisplayProfiles
+namespace SweetScreen
 {
     public class AudioDevice
     {

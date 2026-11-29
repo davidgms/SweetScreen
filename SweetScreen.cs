@@ -1,4 +1,4 @@
-// Display Profiles: per-monitor resolution/scale profiles, applied when a monitor connects.
+// SweetScreen: per-monitor resolution/scale profiles, LG TV input control and sound switching.
 // Build: build.cmd (uses the C# compiler that ships with Windows, no SDK needed).
 using System;
 using System.Collections.Generic;
@@ -10,7 +10,7 @@ using System.Windows.Forms;
 using System.Xml.Serialization;
 using Microsoft.Win32;
 
-namespace DisplayProfiles
+namespace SweetScreen
 {
     public class Profile
     {
@@ -370,7 +370,7 @@ namespace DisplayProfiles
 
     public class MainForm : Form
     {
-        const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run", AppName = "DisplayProfiles";
+        const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run", AppName = "SweetScreen";
         static readonly string settingsPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), AppName, "settings.xml");
         Settings settings;
         List<Monitor> mons = new List<Monitor>();
@@ -403,7 +403,7 @@ namespace DisplayProfiles
             BuildUi();
             CreateHandle();
 
-            tray = new NotifyIcon { Icon = SystemIcons.Application, Text = "Display Profiles", Visible = true, ContextMenuStrip = new ContextMenuStrip() };
+            tray = new NotifyIcon { Icon = AppIcon(SystemInformation.SmallIconSize), Text = "SweetScreen", Visible = true, ContextMenuStrip = new ContextMenuStrip() };
             tray.DoubleClick += delegate { ShowWindow(); };
 
             debounce = new Timer { Interval = 1500 };
@@ -445,8 +445,8 @@ namespace DisplayProfiles
 
         void BuildUi()
         {
-            Text = "Display Profiles";
-            Icon = SystemIcons.Application;
+            Text = "SweetScreen";
+            Icon = AppIcon(Size.Empty);
             AutoScaleMode = AutoScaleMode.None; // sized by hand below; WinForms auto-scale did not scale on the 200% TV
             Font = new Font("Segoe UI", 9.5F);
             float dpi;
@@ -833,8 +833,18 @@ namespace DisplayProfiles
             }
         }
 
+        // Icon embedded in the exe (build.cmd /resource). Size.Empty = default size.
+        static Icon AppIcon(Size size)
+        {
+            using (var st = typeof(MainForm).Assembly.GetManifestResourceStream("SweetScreen.ico"))
+                return st == null ? SystemIcons.Application : size.IsEmpty ? new Icon(st) : new Icon(st, size);
+        }
+
         public static Settings LoadSettings()
         {
+            // Settings from before the rename (DisplayProfiles) move over once.
+            string old = Path.Combine(Path.GetDirectoryName(Path.GetDirectoryName(settingsPath)), "DisplayProfiles", "settings.xml");
+            if (!File.Exists(settingsPath) && File.Exists(old)) { Directory.CreateDirectory(Path.GetDirectoryName(settingsPath)); File.Copy(old, settingsPath); }
             try { using (var f = File.OpenRead(settingsPath)) return (Settings)new XmlSerializer(typeof(Settings)).Deserialize(f); }
             catch { return new Settings(); }
         }
@@ -912,7 +922,7 @@ namespace DisplayProfiles
             {
                 e.Cancel = true;
                 Hide();
-                if (!tipShown) { tray.ShowBalloonTip(3000, "Display Profiles", "Still running in the tray. Right-click the icon for options or Exit.", ToolTipIcon.Info); tipShown = true; }
+                if (!tipShown) { tray.ShowBalloonTip(3000, "SweetScreen", "Still running in the tray. Right-click the icon for options or Exit.", ToolTipIcon.Info); tipShown = true; }
                 return;
             }
             tray.Visible = false;
@@ -937,9 +947,9 @@ namespace DisplayProfiles
             }
 
             bool fresh;
-            using (var mutex = new System.Threading.Mutex(true, "DisplayProfiles.SingleInstance", out fresh))
+            using (var mutex = new System.Threading.Mutex(true, "SweetScreen.SingleInstance", out fresh))
             {
-                if (!fresh) { MessageBox.Show("Display Profiles is already running. Look for its icon in the tray.", "Display Profiles"); return 0; }
+                if (!fresh) { MessageBox.Show("SweetScreen is already running. Look for its icon in the tray.", "SweetScreen"); return 0; }
                 Native.SetProcessDPIAware();
                 Application.EnableVisualStyles();
                 Application.SetCompatibleTextRenderingDefault(false);

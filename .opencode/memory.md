@@ -1,9 +1,9 @@
-# Project memory: display-profiles
+# Project memory: SweetScreen (was display-profiles)
 
 ## Scope
 Windows tray app (C# 5, .NET Framework 4.8 WinForms, built with built-in csc.exe via build.cmd).
 Per-monitor profiles: resolution/refresh, DPI scale, make-main-on-connect. Light/dark UI.
-Location: D:\projects\display-profiles (WSL: /mnt/d/projects/display-profiles). Kept on D: so the exe runs without WSL.
+Location: D:\projects\SweetScreen (WSL: /mnt/d/projects/SweetScreen). GitHub: davidgms/SweetScreen (private). Kept on D: so the exe runs without WSL.
 
 ## Agent Learnings
 - 2026-11-29 | setup | User PC: AOC 27G2G4 (AOC2702) on DisplayPort, LG TV SSCR2 (GSM8184) 4096x2160 on HDMI. TV scale 200% (registry DpiValue -3 relative to recommended 300%). | Scale must be read via DisplayConfigGetDeviceInfo type -3, not Screen.Bounds (DPI-virtualized). | Use the API.
@@ -14,6 +14,7 @@ Location: D:\projects\display-profiles (WSL: /mnt/d/projects/display-profiles). 
 - 2026-11-29 | TV | Pairing with signed manifest worked on this TV. Foreground app seen: io.bettertv. HDMI 4 appId expected com.webos.app.hdmi4, not yet confirmed. | EvaluateTv compares to it. | Status line shows the real appId.
 
 ## Recent Changes
+- 2026-11-29: renamed to SweetScreen (exe, namespace, AppData folder with one-time settings copy from DisplayProfiles, mutex, repo). Icon SweetScreen.ico built from user image by temp/make-icon.ps1 (DIB entries <256, PNG 256), embedded via /win32icon and /resource.
 - 2026-11-29: v0.4 LG TV control (LgTv.cs, SSAP wss 3001, paired, key in settings.xml) turns TV screen off/on (SetDisplayConfig without path / SDC_TOPOLOGY_EXTEND). v0.4.1 sound switch (Audio.cs, IPolicyConfig).
 - 2026-11-29: v0.2 fixes from API review (SetDisplayConfig primary, QDC retry on 122, re-apply scale after mode change, clamp, skip interlaced). Research + roadmap in docs/.
 - 2026-11-29: v0.1 created (UI, profiles, tray, startup, theme, --selftest, --dump).

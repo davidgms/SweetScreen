@@ -11,8 +11,10 @@ Location: D:\projects\display-profiles (WSL: /mnt/d/projects/display-profiles). 
 
 - 2026-11-29 | research | Windows cannot see a TV input switch (HPD stays up). Only LG SSAP (wss://tv:3001, getForegroundAppInfo appId com.webos.app.hdmiN) can tell. | v0.4 is built on it. | See docs/research.md section 2.
 - 2026-11-29 | runtime | .NET 8/9 out of support since 2026-11-10. Stay on .NET Fx 4.8. | No stack switch. | Roslyn csc NuGet if newer C# is wanted.
+- 2026-11-29 | TV | Pairing with signed manifest worked on this TV. Foreground app seen: io.bettertv. HDMI 4 appId expected com.webos.app.hdmi4, not yet confirmed. | EvaluateTv compares to it. | Status line shows the real appId.
 
 ## Recent Changes
+- 2026-11-29: v0.4 LG TV control (LgTv.cs, SSAP wss 3001, paired, key in settings.xml) turns TV screen off/on (SetDisplayConfig without path / SDC_TOPOLOGY_EXTEND). v0.4.1 sound switch (Audio.cs, IPolicyConfig).
 - 2026-11-29: v0.2 fixes from API review (SetDisplayConfig primary, QDC retry on 122, re-apply scale after mode change, clamp, skip interlaced). Research + roadmap in docs/.
 - 2026-11-29: v0.1 created (UI, profiles, tray, startup, theme, --selftest, --dump).
 

@@ -25,6 +25,11 @@ namespace DisplayProfiles
     {
         public string Theme = "system"; // system | light | dark
         public List<Profile> Profiles = new List<Profile>();
+        public string TvIp = "", TvKey = "", TvMonitorKey = "";
+        public int TvInput = 4;      // HDMI port on the TV that the PC uses
+        public bool TvAuto;          // TV screen on + main only while the TV shows that input
+        public string AudioTv = "", AudioPc = ""; // default playback device when the TV is main / otherwise ("" = don't change)
+        public bool AudioInit;
     }
 
     public class Monitor
@@ -32,8 +37,8 @@ namespace DisplayProfiles
         public string Key, Name, Port, Gdi;
         public bool Primary;
         public int Width, Height, Hz, Scale;
-        public Native.LUID Adapter;
-        public uint SourceId;
+        public Native.LUID Adapter, TargetAdapter;
+        public uint SourceId, TargetId;
     }
 
     // Flat button that draws a clear disabled look (WinForms draws disabled text almost the same as dark-mode text).
@@ -123,7 +128,7 @@ namespace DisplayProfiles
         public static readonly int[] ScaleValues = { 100, 125, 150, 175, 200, 225, 250, 300, 350, 400, 450, 500 };
         const uint QDC_ONLY_ACTIVE_PATHS = 2, CDS_UPDATEREGISTRY = 1, CDS_SET_PRIMARY = 0x10, CDS_NORESET = 0x10000000;
         const int DM_POSITION = 0x20, DM_PELSWIDTH = 0x80000, DM_PELSHEIGHT = 0x100000, DM_DISPLAYFREQUENCY = 0x400000, DM_INTERLACED = 2;
-        const uint SDC_USE_SUPPLIED_DISPLAY_CONFIG = 0x20, SDC_APPLY = 0x80, SDC_SAVE_TO_DATABASE = 0x200;
+        const uint SDC_TOPOLOGY_EXTEND = 0x4, SDC_USE_SUPPLIED_DISPLAY_CONFIG = 0x20, SDC_APPLY = 0x80, SDC_SAVE_TO_DATABASE = 0x200, SDC_ALLOW_CHANGES = 0x400;
         const int ERROR_INSUFFICIENT_BUFFER = 122, MODE_SIZE = 64, MODE_SOURCE = 1, MODE_POS_X = 28, MODE_POS_Y = 32;
 
         // "\\?\DISPLAY#GSM8184#5&...#{guid}" -> "GSM8184" (the monitor model code).
@@ -223,6 +228,8 @@ namespace DisplayProfiles
                 m.Port = PortName(tn.tech);
                 m.Adapter = p.src.adapterId;
                 m.SourceId = p.src.id;
+                m.TargetAdapter = p.tgt.adapterId;
+                m.TargetId = p.tgt.id;
                 var dm = Current(m.Gdi);
                 m.Width = dm.dmPelsWidth; m.Height = dm.dmPelsHeight; m.Hz = dm.dmDisplayFrequency;
                 // The main display is the source whose mode sits at 0,0.
@@ -302,6 +309,47 @@ namespace DisplayProfiles
             Array.Copy(BitConverter.GetBytes(value), 0, modes, (int)idx * MODE_SIZE + offset, 4);
         }
 
+        // Turn one screen off (like unplugging it): apply the active config without its path.
+        public static int Disable(Monitor m)
+        {
+            Native.PATH_INFO[] paths;
+            byte[] modes;
+            if (!Query(out paths, out modes)) return -1;
+            var keep = paths.Where(x => !(x.tgt.adapterId.Low == m.TargetAdapter.Low && x.tgt.adapterId.High == m.TargetAdapter.High && x.tgt.id == m.TargetId)).ToArray();
+            if (keep.Length == 0 || keep.Length == paths.Length) return -1; // never turn off the last screen
+            // Keep only the mode records the remaining paths use, and renumber them.
+            var used = new List<byte[]>();
+            var map = new Dictionary<uint, uint>();
+            Func<uint, uint> remap = idx =>
+            {
+                if (idx == 0xFFFFFFFF) return idx;
+                uint n;
+                if (!map.TryGetValue(idx, out n))
+                {
+                    n = (uint)used.Count;
+                    map[idx] = n;
+                    var rec = new byte[MODE_SIZE];
+                    Array.Copy(modes, (int)idx * MODE_SIZE, rec, 0, MODE_SIZE);
+                    used.Add(rec);
+                }
+                return n;
+            };
+            for (int i = 0; i < keep.Length; i++)
+            {
+                keep[i].src.modeIdx = remap(keep[i].src.modeIdx);
+                keep[i].tgt.modeIdx = remap(keep[i].tgt.modeIdx);
+            }
+            var newModes = used.SelectMany(x => x).ToArray();
+            return Native.SetDisplayConfig((uint)keep.Length, keep, (uint)used.Count, newModes,
+                SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_ALLOW_CHANGES | SDC_SAVE_TO_DATABASE);
+        }
+
+        // Turn every connected screen on, in "Extend" mode (same as Win+P > Extend).
+        public static int EnableExtend()
+        {
+            return Native.SetDisplayConfig(0, null, 0, null, SDC_APPLY | SDC_TOPOLOGY_EXTEND);
+        }
+
         // Fallback: older GDI path. A 24H2 report says it can fail there, so it only runs if SetDisplayConfig fails.
         static int SetPrimaryLegacy(string gdi)
         {
@@ -323,7 +371,7 @@ namespace DisplayProfiles
     public class MainForm : Form
     {
         const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run", AppName = "DisplayProfiles";
-        readonly string settingsPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), AppName, "settings.xml");
+        static readonly string settingsPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), AppName, "settings.xml");
         Settings settings;
         List<Monitor> mons = new List<Monitor>();
         HashSet<string> known = new HashSet<string>();
@@ -333,8 +381,19 @@ namespace DisplayProfiles
         Button btnTheme, btnSave, btnDelete, btnApply, btnMain;
         Label lblMain, lblStatus;
         NotifyIcon tray;
-        Timer debounce;
+        Timer debounce, tvDebounce;
         bool allowShow, exiting, tipShown;
+        LgTv tv;
+        TextBox txtTvIp;
+        ComboBox cboTvInput;
+        CheckBox chkTvAuto;
+        Label lblTv;
+        bool pendingTvMain, tvWasConnected;
+        ComboBox cboAudioTv, cboAudioPc;
+        Timer audioRetry;
+        string audioMainKey, audioTarget;
+        int audioTries;
+        DateTime tvLostAt = DateTime.Now;
         Color cBg, cField, cFg, cBorder;
 
         public MainForm(bool startHidden)
@@ -355,8 +414,33 @@ namespace DisplayProfiles
             var now = Monitors.List();
             known = new HashSet<string>(now.Select(m => m.Key));
             foreach (var m in now) { var p = Find(m.Key); if (p != null) Apply(p, m, false); }
+            if (settings.TvMonitorKey == "")
+            {
+                // LG's EDID maker code is GSM. Remember the TV's key: once its screen is off it leaves the list.
+                var lg = now.FirstOrDefault(m => m.Key.StartsWith("GSM"));
+                if (lg != null) { settings.TvMonitorKey = lg.Key; SaveSettings(); }
+            }
+            if (!settings.AudioInit)
+            {
+                // First run: TV audio = the HDMI device named after the TV, other = the current default device.
+                var devices = Audio.List();
+                var tvName = settings.TvMonitorKey != "" ? (now.FirstOrDefault(m => m.Key == settings.TvMonitorKey) ?? new Monitor()).Name : null;
+                var tvDev = tvName != null ? devices.FirstOrDefault(d => d.Name.IndexOf(tvName, StringComparison.OrdinalIgnoreCase) >= 0) : null;
+                if (tvDev != null) settings.AudioTv = tvDev.Id;
+                string def = Audio.DefaultId();
+                if (def != "" && def != settings.AudioTv) settings.AudioPc = def;
+                settings.AudioInit = true;
+                SaveSettings();
+                FillAudio();
+            }
+            audioRetry = new Timer { Interval = 1500 };
+            audioRetry.Tick += delegate { TrySetAudio(); };
+            SyncAudio();
+            tvDebounce = new Timer { Interval = 1200 };
+            tvDebounce.Tick += delegate { tvDebounce.Stop(); EvaluateTv(); };
             RefreshUi();
             ApplyTheme();
+            StartTv();
         }
 
         void BuildUi()
@@ -367,7 +451,7 @@ namespace DisplayProfiles
             Font = new Font("Segoe UI", 9.5F);
             float dpi;
             using (var g = Graphics.FromHwnd(IntPtr.Zero)) dpi = g.DpiX / 96f;
-            ClientSize = new Size((int)(820 * dpi), (int)(440 * dpi));
+            ClientSize = new Size((int)(880 * dpi), (int)(460 * dpi));
             FormBorderStyle = FormBorderStyle.FixedSingle; // fixed size, no resize
             MaximizeBox = false;
 
@@ -409,6 +493,33 @@ namespace DisplayProfiles
             var bottom = new FlowLayoutPanel { Dock = DockStyle.Bottom, AutoSize = true, FlowDirection = FlowDirection.TopDown, WrapContents = false, Padding = new Padding(6) };
             bottom.Controls.Add(Row(Lbl("Resolution"), cboMode, Lbl("Scale (zoom)"), cboScale, chkMain));
             bottom.Controls.Add(Row(btnSave, btnDelete, btnApply, btnMain));
+            txtTvIp = new TextBox { Width = TextRenderer.MeasureText("255.255.255.255", Font).Width + 12, Text = settings.TvIp, BorderStyle = BorderStyle.FixedSingle, Margin = new Padding(3, 5, 3, 3) };
+            cboTvInput = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList };
+            for (int i = 1; i <= 4; i++) cboTvInput.Items.Add("HDMI " + i);
+            cboTvInput.SelectedIndex = Math.Max(0, Math.Min(3, settings.TvInput - 1));
+            cboTvInput.Font = Font;
+            FitCombo(cboTvInput);
+            cboTvInput.SelectedIndexChanged += delegate { settings.TvInput = cboTvInput.SelectedIndex + 1; SaveSettings(); OnTvChanged(); };
+            var btnTvConnect = new FlatButton { Text = "Connect", AutoSize = true };
+            btnTvConnect.Click += delegate
+            {
+                string ip = txtTvIp.Text.Trim();
+                if (ip != settings.TvIp) settings.TvKey = ""; // a different TV needs its own pairing
+                settings.TvIp = ip;
+                SaveSettings();
+                StartTv();
+            };
+            chkTvAuto = new CheckBox { Text = "Use the TV screen only when it shows the PC", AutoSize = true, Checked = settings.TvAuto, Margin = new Padding(12, 6, 3, 3) };
+            chkTvAuto.CheckedChanged += delegate { settings.TvAuto = chkTvAuto.Checked; SaveSettings(); OnTvChanged(); };
+            lblTv = new Label { AutoSize = true, Margin = new Padding(3, 6, 3, 3) };
+            bottom.Controls.Add(Row(Lbl("LG TV IP"), txtTvIp, Lbl("PC input"), cboTvInput, btnTvConnect, chkTvAuto));
+            cboAudioTv = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList };
+            cboAudioPc = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList };
+            FillAudio();
+            cboAudioTv.SelectedIndexChanged += delegate { settings.AudioTv = ((AudioDevice)cboAudioTv.SelectedItem).Id; SaveSettings(); };
+            cboAudioPc.SelectedIndexChanged += delegate { settings.AudioPc = ((AudioDevice)cboAudioPc.SelectedItem).Id; SaveSettings(); };
+            bottom.Controls.Add(lblTv);
+            bottom.Controls.Add(Row(Lbl("Sound when TV is main"), cboAudioTv, Lbl("otherwise"), cboAudioPc));
             bottom.Controls.Add(lblStatus);
 
             Controls.Add(list);
@@ -446,8 +557,132 @@ namespace DisplayProfiles
                 var p = Find(m.Key);
                 notes.Add("Connected: " + m.Name + (p != null ? " - " + Apply(p, m, true) : ""));
             }
+            if (pendingTvMain)
+            {
+                var tvMon = now.FirstOrDefault(m => m.Key == settings.TvMonitorKey);
+                if (tvMon != null)
+                {
+                    pendingTvMain = false;
+                    if (!tvMon.Primary) notes.Add("TV made main: " + (Monitors.SetPrimary(tvMon) == 0 ? "ok" : "failed"));
+                }
+            }
             if (notes.Count > 0) Status(string.Join("  |  ", notes));
+            SyncAudio();
             RefreshUi();
+        }
+
+        // ---------- audio ----------
+
+        void FillAudio()
+        {
+            if (cboAudioTv == null) return;
+            var devices = Audio.List();
+            foreach (var pair in new[] { Tuple.Create(cboAudioTv, settings.AudioTv), Tuple.Create(cboAudioPc, settings.AudioPc) })
+            {
+                var c = pair.Item1;
+                string saved = pair.Item2;
+                c.Items.Clear();
+                c.Items.Add(new AudioDevice { Id = "", Name = "Don't change" });
+                foreach (var d in devices) c.Items.Add(d);
+                if (saved != "" && !devices.Exists(d => d.Id == saved))
+                    c.Items.Add(new AudioDevice { Id = saved, Name = "Saved device (off now)" });
+                for (int i = 0; i < c.Items.Count; i++)
+                    if (((AudioDevice)c.Items[i]).Id == saved) c.SelectedIndex = i;
+                FitCombo(c);
+            }
+        }
+
+        // When the main display changes, switch the default sound device. Only on a change, so manual picks stay.
+        void SyncAudio()
+        {
+            var main = Monitors.List().FirstOrDefault(m => m.Primary);
+            string key = main != null ? main.Key : "";
+            if (key == audioMainKey) return;
+            audioMainKey = key;
+            bool tvMain = key != "" && key == settings.TvMonitorKey;
+            audioTarget = tvMain ? settings.AudioTv : settings.AudioPc;
+            audioTries = 0;
+            audioRetry.Stop();
+            if (audioTarget != "") TrySetAudio();
+        }
+
+        // The TV's HDMI sound device appears a few seconds after its screen turns on, so retry for about 15 s.
+        void TrySetAudio()
+        {
+            audioRetry.Stop();
+            if (Audio.DefaultId() == audioTarget || Audio.SetDefault(audioTarget)) { FillAudio(); return; }
+            if (++audioTries < 10) audioRetry.Start();
+            else Status("Could not switch the sound device: it is not connected.");
+        }
+
+        // ---------- LG TV ----------
+
+        void StartTv()
+        {
+            if (tv != null) tv.Stop();
+            tv = null;
+            tvWasConnected = false;
+            tvLostAt = DateTime.Now;
+            if (settings.TvIp == "") { lblTv.Text = "TV: type the TV IP and click Connect."; return; }
+            var t = new LgTv(settings.TvIp, settings.TvKey);
+            t.Changed = () => { if (IsHandleCreated) BeginInvoke((MethodInvoker)delegate { if (t == tv) OnTvChanged(); }); };
+            t.KeySaved = key => { if (IsHandleCreated) BeginInvoke((MethodInvoker)delegate { settings.TvKey = key; SaveSettings(); }); };
+            tv = t;
+            lblTv.Text = "TV: connecting to " + settings.TvIp + "...";
+            t.Start();
+        }
+
+        string TvInputApp() { return "com.webos.app.hdmi" + settings.TvInput; }
+
+        bool TvPoweredOn() { return tv.Power == "" || tv.Power == "Active"; }
+
+        void OnTvChanged()
+        {
+            if (tv == null) return;
+            if (tvWasConnected && !tv.Connected) tvLostAt = DateTime.Now;
+            tvWasConnected = tv.Connected;
+            if (tv.Connected)
+                lblTv.Text = !TvPoweredOn() ? "TV: off (" + tv.Power + ")"
+                    : tv.AppId == TvInputApp() ? "TV: showing HDMI " + settings.TvInput + " (the PC)"
+                    : "TV: showing " + (tv.AppId == "" ? "the home screen" : tv.AppId);
+            else
+                lblTv.Text = tv.WaitingForPairing ? "TV: accept the connection prompt on the TV with the remote."
+                    : "TV: not connected" + (tv.LastError != "" ? " (" + tv.LastError + ")" : "");
+            tvDebounce.Stop();
+            tvDebounce.Start(); // wait a moment: the TV passes through menus when you switch inputs
+        }
+
+        // TV on the PC input: TV screen on (Extend) and main. Anything else: TV screen off, monitor main.
+        void EvaluateTv()
+        {
+            if (tv == null || !settings.TvAuto || settings.TvMonitorKey == "") return;
+            bool onPc;
+            if (tv.Connected) onPc = TvPoweredOn() && tv.AppId == TvInputApp();
+            else if ((DateTime.Now - tvLostAt).TotalSeconds < 10) { tvDebounce.Start(); return; } // short network drop: wait
+            else onPc = false;
+
+            var mons = Monitors.TryList();
+            if (mons == null) { tvDebounce.Start(); return; }
+            var tvMon = mons.FirstOrDefault(m => m.Key == settings.TvMonitorKey);
+            if (onPc)
+            {
+                if (tvMon == null)
+                {
+                    pendingTvMain = true;
+                    int r = Monitors.EnableExtend();
+                    Status(r == 0 ? "TV shows the PC: TV screen turned on." : "Could not turn the TV screen on (code " + r + ").");
+                }
+                else if (!tvMon.Primary) MakeMain(tvMon);
+            }
+            else if (tvMon != null)
+            {
+                var other = mons.FirstOrDefault(m => m.Key != settings.TvMonitorKey);
+                if (other == null) return; // never turn off the last screen
+                pendingTvMain = false;
+                if (tvMon.Primary) Monitors.SetPrimary(other);
+                int r = Monitors.Disable(tvMon);
+                Status(r == 0 ? "TV does not show the PC: TV screen turned off, " + other.Name + " is main." : "Could not turn the TV screen off (code " + r + ").");
+            }
         }
 
         string Apply(Profile p, Monitor m, bool allowMain)
@@ -584,7 +819,7 @@ namespace DisplayProfiles
                 menu.Items.Add(item);
             }
             menu.Items.Add(new ToolStripSeparator());
-            menu.Items.Add("Exit", null, delegate { exiting = true; Application.Exit(); });
+            menu.Items.Add("Exit", null, delegate { exiting = true; if (tv != null) tv.Stop(); Application.Exit(); });
         }
 
         void Status(string text) { lblStatus.Text = text; }
@@ -598,16 +833,18 @@ namespace DisplayProfiles
             }
         }
 
-        Settings LoadSettings()
+        public static Settings LoadSettings()
         {
             try { using (var f = File.OpenRead(settingsPath)) return (Settings)new XmlSerializer(typeof(Settings)).Deserialize(f); }
             catch { return new Settings(); }
         }
 
-        void SaveSettings()
+        void SaveSettings() { SaveTo(settings); }
+
+        public static void SaveTo(Settings s)
         {
             Directory.CreateDirectory(Path.GetDirectoryName(settingsPath));
-            using (var f = File.Create(settingsPath)) new XmlSerializer(typeof(Settings)).Serialize(f, settings);
+            using (var f = File.Create(settingsPath)) new XmlSerializer(typeof(Settings)).Serialize(f, s);
         }
 
         // ---------- theme ----------
@@ -646,7 +883,7 @@ namespace DisplayProfiles
         void Recolor(Control c)
         {
             c.ForeColor = cFg;
-            c.BackColor = c is ListView || c is ComboBox || c is Button ? cField : cBg;
+            c.BackColor = c is ListView || c is ComboBox || c is Button || c is TextBox ? cField : cBg;
             var b = c as Button;
             if (b != null) { b.FlatStyle = FlatStyle.Flat; b.FlatAppearance.BorderColor = cBorder; }
             var cb = c as ComboBox;
@@ -689,11 +926,13 @@ namespace DisplayProfiles
         static int Main(string[] args)
         {
             if (args.Contains("--selftest")) return SelfTest();
+            if (args.Length == 4 && args[0] == "--tvprobe") return TvProbe(args[1], int.Parse(args[2]), args[3]);
             if (args.Length == 2 && args[0] == "--dump")
             {
                 File.WriteAllLines(args[1], Monitors.List().Select(m =>
                     m.Key + " | " + m.Name + " | " + m.Port + " | " + m.Gdi + " | " + m.Width + "x" + m.Height + "@" + m.Hz + " | scale " + m.Scale + " | main " + m.Primary +
-                    " | modes " + Monitors.Modes(m.Gdi).Count));
+                    " | modes " + Monitors.Modes(m.Gdi).Count)
+                    .Concat(Audio.List().Select(d => "audio | " + d.Name + " | " + d.Id + (d.Id == Audio.DefaultId() ? " | default" : ""))));
                 return 0;
             }
 
@@ -707,6 +946,23 @@ namespace DisplayProfiles
                 Application.Run(new MainForm(args.Contains("--tray")));
             }
             return 0;
+        }
+
+        // Connects to the TV for N seconds and logs every state change. Saves the pairing key for the app.
+        static int TvProbe(string ip, int seconds, string outFile)
+        {
+            var s = MainForm.LoadSettings();
+            var tv = new LgTv(ip, s.TvIp == ip ? s.TvKey : "");
+            var log = new List<string>();
+            Action write = () => { lock (log) { log.Add(DateTime.Now.ToString("HH:mm:ss") + " connected=" + tv.Connected + " pairing=" + tv.WaitingForPairing +
+                " app=" + tv.AppId + " power=" + tv.Power + " error=" + tv.LastError); File.WriteAllLines(outFile, log); } };
+            tv.Changed = write;
+            tv.KeySaved = key => { s.TvIp = ip; s.TvKey = key; MainForm.SaveTo(s); };
+            tv.Start();
+            System.Threading.Thread.Sleep(seconds * 1000);
+            tv.Stop();
+            write();
+            return tv.ClientKey != "" && tv.ClientKey != null ? 0 : 1;
         }
 
         // Exit code 0 = pass. Checks struct layouts (wrong sizes break every Windows call) and the scale math.

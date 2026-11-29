@@ -27,7 +27,7 @@ Order follows the research in `docs/research.md`. TV detection is the critical p
 
 Done when: we know the PC input appId and that SSAP answers.
 
-## v0.4: LG TV detection (main goal)
+## v0.4: LG TV detection (main goal) - built 2026-11-29, HDMI 4 switch still to confirm on the TV
 
 - Settings: TV IP, PC input (from `getExternalInputList`), "Pair" button. Store `client-key` and pinned cert thumbprint.
 - `ClientWebSocket` to `wss://<ip>:3001/`, register (signed, then unsigned retry), subscribe to foreground app + power state.
@@ -36,6 +36,12 @@ Done when: we know the PC input appId and that SSAP answers.
 - Status line in the window: "TV: connected / on PC input / on Prime Video / off".
 
 Done when: switching the TV to Prime Video makes the monitor main, and switching back makes the TV main, within 2 s.
+
+## v0.4.1: sound follows the main display (done, 2026-11-29)
+
+- TV main: default sound device = TV HDMI audio. Otherwise: the chosen device (H848 headset).
+- Uses the undocumented IPolicyConfig (same as SoundSwitch / NirCmd). Retries ~15 s because the TV audio device appears after its screen turns on.
+- Only switches when the main display changes, so a manual sound pick stays.
 
 ## v0.5: savings and polish
 

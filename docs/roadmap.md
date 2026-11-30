@@ -43,6 +43,15 @@ Done when: switching the TV to Prime Video makes the monitor main, and switching
 - Uses the undocumented IPolicyConfig (same as SoundSwitch / NirCmd). Retries ~15 s because the TV audio device appears after its screen turns on.
 - Only switches when the main display changes, so a manual sound pick stays.
 
+## v0.4.2: new UI from the design canvas (done, 2026-11-29)
+
+- Left menu: Overview, Screens, TV and sound, Settings. TV link status card at the bottom.
+- Overview answers "which screen is main and why" at a glance. Orange = main, like the icon. One orange action button.
+- Screens: settings save on change (no "Save profile" button). Scale is a row of buttons.
+- "Use TV now" asks the TV to switch to the PC input (SSAP `system.launcher/launch`), then the auto switch does the rest.
+- Sound: "Follow the main screen" on/off.
+- Owner-painted controls in `Ui.cs`. Headings use Bahnschrift (built into Windows).
+
 ## v0.5: savings and polish
 
 - Add `WM_DEVICECHANGE` + `GUID_DEVINTERFACE_MONITOR` next to `DisplaySettingsChanged`.

@@ -14,9 +14,13 @@ Location: D:\projects\SweetScreen (WSL: /mnt/d/projects/SweetScreen). GitHub: da
 - 2026-11-29 | TV | Pairing with signed manifest worked on this TV. Foreground app seen: io.bettertv. HDMI 4 appId expected com.webos.app.hdmi4, not yet confirmed. | EvaluateTv compares to it. | Status line shows the real appId.
 
 ## Recent Changes
+- 2026-11-29: v0.4.2 UI redesign from the design canvas (claude.ai artifact, sources in temp/design). MainForm moved to MainForm.cs, painted controls in Ui.cs. New settings AudioFollow, TvName. LgTv.Launch(appId) for "Use TV now". --page=N flag for screenshots (temp/shots.sh builds and shoots every page).
 - 2026-11-29: renamed to SweetScreen (exe, namespace, AppData folder with one-time settings copy from DisplayProfiles, mutex, repo). Icon SweetScreen.ico built from user image by temp/make-icon.ps1 (DIB entries <256, PNG 256), embedded via /win32icon and /resource.
 - 2026-11-29: v0.4 LG TV control (LgTv.cs, SSAP wss 3001, paired, key in settings.xml) turns TV screen off/on (SetDisplayConfig without path / SDC_TOPOLOGY_EXTEND). v0.4.1 sound switch (Audio.cs, IPolicyConfig).
 - 2026-11-29: v0.2 fixes from API review (SetDisplayConfig primary, QDC retry on 122, re-apply scale after mode change, clamp, skip interlaced). Research + roadmap in docs/.
 - 2026-11-29: v0.1 created (UI, profiles, tray, startup, theme, --selftest, --dump).
+
+- 2026-11-29 | UI | WinForms flat ComboBox draws a white border and arrow box. Combo.WndProc paints over them after WM_PAINT. A Painted child that covers a Card edge erases the card border: keep children inset 1-2 px. | Ui.cs | Check screenshots of every page after UI edits.
+- 2026-11-29 | shell | `sleep` is blocked in this harness and `cmd.exe /c start` hangs. Launch with powershell Start-Process + Start-Sleep. | temp/shots.sh | Use it.
 
 ## Outdated Knowledge

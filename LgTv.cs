@@ -27,6 +27,8 @@ namespace SweetScreen
         static readonly JavaScriptSerializer Json = new JavaScriptSerializer();
         static readonly HashSet<string> TvIps = new HashSet<string>();
         CancellationTokenSource cts;
+        volatile ClientWebSocket live;                 // set while registered, for Launch
+        readonly SemaphoreSlim sendLock = new SemaphoreSlim(1, 1); // websocket allows one send at a time
 
         static LgTv()
         {
@@ -54,6 +56,17 @@ namespace SweetScreen
             cts = new CancellationTokenSource();
             var ct = cts.Token;
             Task.Run(() => Loop(ct));
+        }
+
+        // Switch the TV to an app or input, e.g. "com.webos.app.hdmi4". Returns false when not connected.
+        public bool Launch(string appId)
+        {
+            var ws = live;
+            if (ws == null || !Connected) return false;
+            var msg = new Dictionary<string, object> { { "id", "launch" }, { "type", "request" }, { "uri", "ssap://system.launcher/launch" },
+                { "payload", new Dictionary<string, object> { { "id", appId } } } };
+            Task.Run(async () => { try { await Send(ws, msg, CancellationToken.None); } catch (Exception ex) { LastError = ex.GetBaseException().Message; } });
+            return true;
         }
 
         public void Stop()
@@ -86,6 +99,7 @@ namespace SweetScreen
         async Task Session(CancellationToken ct)
         {
             using (var ws = await Connect(ct))
+            try
             {
                 bool signed = true;
                 await Send(ws, Register(signed), ct);
@@ -117,6 +131,7 @@ namespace SweetScreen
                                 if (KeySaved != null) KeySaved(key);
                             }
                             Connected = true; WaitingForPairing = false; LastError = "";
+                            live = ws;
                             await Send(ws, Subscribe("fg", "ssap://com.webos.applicationManager/getForegroundAppInfo"), ct);
                             await Send(ws, Subscribe("pw", "ssap://com.webos.service.tvpower/power/getPowerState"), ct);
                             Fire();
@@ -133,6 +148,7 @@ namespace SweetScreen
                     if (id == "pw" && payload.ContainsKey("state")) { Power = Str(payload, "state"); Fire(); }
                 }
             }
+            finally { live = null; }
         }
 
         async Task<ClientWebSocket> Connect(CancellationToken ct)
@@ -160,10 +176,12 @@ namespace SweetScreen
             throw new Exception("TV not reachable. " + LastError);
         }
 
-        static async Task Send(ClientWebSocket ws, object msg, CancellationToken ct)
+        async Task Send(ClientWebSocket ws, object msg, CancellationToken ct)
         {
             var bytes = Encoding.UTF8.GetBytes(Json.Serialize(msg));
-            await ws.SendAsync(new ArraySegment<byte>(bytes), WebSocketMessageType.Text, true, ct);
+            await sendLock.WaitAsync(ct);
+            try { await ws.SendAsync(new ArraySegment<byte>(bytes), WebSocketMessageType.Text, true, ct); }
+            finally { sendLock.Release(); }
         }
 
         static async Task<Dictionary<string, object>> Receive(ClientWebSocket ws, CancellationToken ct)

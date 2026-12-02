@@ -27,7 +27,7 @@ Order follows the research in `docs/research.md`. TV detection is the critical p
 
 Done when: we know the PC input appId and that SSAP answers.
 
-## v0.4: LG TV detection (main goal) - built 2026-11-29, HDMI 4 switch still to confirm on the TV
+## v0.4: LG TV detection (main goal) - done, HDMI 4 switch confirmed on the TV 2026-12-02
 
 - Settings: TV IP, PC input (from `getExternalInputList`), "Pair" button. Store `client-key` and pinned cert thumbprint.
 - `ClientWebSocket` to `wss://<ip>:3001/`, register (signed, then unsigned retry), subscribe to foreground app + power state.

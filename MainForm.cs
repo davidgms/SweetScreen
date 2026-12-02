@@ -399,7 +399,7 @@ namespace SweetScreen
             }
             else
             {
-                tvState = tv != null && tv.LastError != "" ? "Not connected" : "Connecting..."; navTvTitle = "TV not connected"; tvDot = Pal.Off; tvShort = "not connected";
+                tvState = tv != null && tv.LastError != "" ? "Not connected" : "Connecting..."; navTvTitle = tvState == "Connecting..." ? "Connecting to TV" : "TV not connected"; tvDot = Pal.Off; tvShort = "not connected";
                 reason = "The TV link is not connected. SweetScreen tries again by itself.";
             }
 
@@ -408,13 +408,15 @@ namespace SweetScreen
             Monitor b = tvKnown ? (others.FirstOrDefault(m => m.Primary) ?? others.FirstOrDefault()) : others.Skip(1).FirstOrDefault();
             SetTile(tileA, a, tvKnown, linked ? (on ? (onPc ? "Showing the PC" : "Showing " + app) : "TV is off") : "");
             SetTile(tileB, b, false, "");
-            tileA.Visible = tvKnown || a != null;
-            tileB.Visible = b != null;
+            // Read our own flags, not Control.Visible: it reads false while the window is hidden (tray start).
+            bool showA = tvKnown || a != null, showB = b != null;
+            tileA.Visible = showA;
+            tileB.Visible = showB;
 
             // Buttons: the screen that is not main first, as the orange action.
             var picks = new List<Tuple<Monitor, bool>>();
-            if (tileA.Visible) picks.Add(Tuple.Create(a, tvKnown));
-            if (tileB.Visible) picks.Add(Tuple.Create(b, false));
+            if (showA) picks.Add(Tuple.Create(a, tvKnown));
+            if (showB) picks.Add(Tuple.Create(b, false));
             picks = picks.OrderBy(x => x.Item1 != null && x.Item1.Primary).ToList();
             var btns = new[] { useA, useB };
             int left = 0;
